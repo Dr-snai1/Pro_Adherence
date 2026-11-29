@@ -62,8 +62,8 @@ def archive_rows(view,indices,inv):
    for i in jj:ref[i]={k:a[i%1000] for k,a in arr.items()};meta[i]=status[i%1000]
  return ref,meta
 
-def run(view,start,stop):
- t=time.monotonic();verify_runtime();inv=json.loads((BASE/'reuse_preflight.private.json').read_text());delta=BASE/'changed_inputs.private.jsonl.gz';re=BASE/'reuse_map.private.jsonl.gz';assert sha(delta)==inv['files'][delta.name] and sha(re)==inv['files'][re.name];D=rows(delta.read_bytes());reuse=rows(re.read_bytes());assert len(D)==6497 and len(reuse)==50707;assert 0<=start<stop<=len(D);chosen=D[start:stop];out=BASE/'blocks';out.mkdir(exist_ok=True);dest=out/f'{view}_{start:05}_{stop:05}.zip';assert not dest.exists(),'refuse overwrite'
+def run(view,start,stop,step=192):
+ t=time.monotonic();verify_runtime();inv=json.loads((BASE/'reuse_preflight.private.json').read_text());delta=BASE/'changed_inputs.private.jsonl.gz';re=BASE/'reuse_map.private.jsonl.gz';assert sha(delta)==inv['files'][delta.name] and sha(re)==inv['files'][re.name];D=rows(delta.read_bytes());reuse=rows(re.read_bytes());assert len(D)==6497 and len(reuse)==50707;assert 0<=start<stop<=len(D);out=BASE/'blocks';out.mkdir(exist_ok=True)
  torch.set_num_threads(4);torch.set_num_interop_threads(1)
  if view=='PubMedBERT':model=BertModel.from_pretrained(str(BASE/'pubmedbert'),local_files_only=True).eval();tok=BertTokenizer.from_pretrained(str(BASE/'pubmedbert'),local_files_only=True,do_lower_case=True);fn=pub
  elif view=='SPECTER2':
@@ -81,6 +81,15 @@ def run(view,start,stop):
   for k,v in m.items():
    if k in oldmeta[i]:assert v==oldmeta[i][k],(view,k)
  print(view,'old numeric spot PASS',err,flush=True);del O,old,new,ref
+ for lo in range(start,stop,step):
+  hi=min(stop,lo+step);dest=out/f'{view}_{lo:05}_{hi:05}.zip'
+  assert not dest.exists(),'refuse overwrite'
+  block(view,lo,hi,D[lo:hi],dest,delta,model,tok,fn,ix,err)
+  if (BASE/'STOP_AFTER_BLOCK').exists():
+   print('STOP requested, checkpoint completed',flush=True);break
+
+def block(view,start,stop,chosen,dest,delta,model,tok,fn,ix,err):
+ t=time.monotonic()
  raw,meta=fn(model,tok,chosen);rr=[0,len(chosen)//2,len(chosen)-1];sample,sm=fn(model,tok,[chosen[i] for i in rr],1);err2={k:float(np.max(np.abs(a[rr]-sample[k]))) for k,a in raw.items()};assert max(err2.values())<5e-5;assert [meta[i] for i in rr]==sm
  payload={};records=[]
  for k,a in raw.items():
@@ -98,4 +107,4 @@ def run(view,start,stop):
  with zipfile.ZipFile(tmp) as z:
   assert z.testzip() is None and all(h(z.read(k))==v['sha256'] for k,v in manifest['files'].items());assert rows(z.read('status.private.jsonl.gz'))==records
  os.chmod(tmp,0o600);tmp.rename(dest);print('BLOCK COMPLETE',view,start,stop,'seconds',round(time.monotonic()-t,1),'sha',sha(dest),flush=True)
-if __name__=='__main__':run(sys.argv[1],int(sys.argv[2]),int(sys.argv[3]))
+if __name__=='__main__':run(sys.argv[1],int(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]) if len(sys.argv)>4 else 192)
