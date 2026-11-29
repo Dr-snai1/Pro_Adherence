@@ -1,0 +1,73 @@
+name: Restore immutable public Stage3 models
+on:
+  push:
+    branches: [work/stage3-classical-citation-20261114]
+    paths: ['.github/workflows/stage3-public-model-restore.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Fetch public model files at immutable revisions only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public/pubmedbert public/specter2/base public/specter2/adapter
+          fetch() { curl --fail --location --retry 2 --silent --show-error "$1" -o "$2"; }
+          pm=https://huggingface.co/microsoft/BiomedNLP-BiomedBERT-base-uncased-abstract/resolve/d673b8835373c6fa116d6d8006b33d48734e305d
+          sp=https://huggingface.co/allenai/specter2_base/resolve/3447645e1def9117997203454fa4495937bfbd83
+          ad=https://huggingface.co/allenai/specter2/resolve/2081559630a80fc5851d8f798a05ba81e9468089
+          for f in pytorch_model.bin config.json tokenizer_config.json vocab.txt; do fetch "$pm/$f" "public/pubmedbert/$f"; done
+          for f in pytorch_model.bin config.json tokenizer_config.json vocab.txt tokenizer.json special_tokens_map.json; do fetch "$sp/$f" "public/specter2/base/$f"; done
+          for f in pytorch_adapter.bin adapter_config.json; do fetch "$ad/$f" "public/specter2/adapter/$f"; done
+          cat > /tmp/model-shas <<'EOF'
+          d513412d396cecec5f67936ac871b4aaf1178dfb5193776e790fd2b28bba240c  public/pubmedbert/pytorch_model.bin
+          56bab767c02bc792897638feb8addc06d483d9c73769a5f554bbabea1f5507a1  public/pubmedbert/config.json
+          53b6f42b8b8daddbdc6d3532c324187a92b46c1602bd6e8d4ad5a413b4fc90e1  public/pubmedbert/tokenizer_config.json
+          7b36651908a88bc38bda41b728b2a598191e0d3b553cbacf7b1e5f026d5b5b9f  public/pubmedbert/vocab.txt
+          801eda968fad1752fe846a8e572bfdc25202be85544680dda4c99f4589646ebc  public/specter2/base/pytorch_model.bin
+          5b6105714f78b294daa7e2d181134df12f0acb7a4ec7c1e3c13e512c908db94a  public/specter2/adapter/pytorch_adapter.bin
+          EOF
+          sha256sum -c /tmp/model-shas
+          find public -type f -print0 | sort -z | xargs -0 sha256sum > public/SHA256SUMS
+      - name: Download public runtime dependencies
+        run: |
+          mkdir public/wheels
+          python -m pip download --index-url https://pypi.org/simple --only-binary=:all: transformers==5.22.2 tokenizers==0.23.3 safetensors==0.8.0 numpy==2.5.4 -d public/wheels
+          (cd public/wheels; sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stage3-public-pubmedbert-pinned
+          path: public/pubmedbert/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stage3-public-specter2-pinned
+          path: public/specter2/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stage3-public-transformers-wheels
+          path: public/wheels/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish run locator
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          state=failure
+          if [ "$OUTCOME" = success ]; then state=success; fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context=stage3-public-model-restore -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="Public model files only; no research inputs"
